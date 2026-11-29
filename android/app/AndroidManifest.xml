@@ -510,6 +510,14 @@
 				<data android:mimeType="application/gpx+xml" />
 			</intent-filter>
 
+			<!-- geo: links from other apps, shown on the map like a search result -->
+			<intent-filter>
+				<action android:name="android.intent.action.VIEW" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<category android:name="android.intent.category.BROWSABLE" />
+				<data android:scheme="geo" />
+			</intent-filter>
+
 			<!-- google navigation intent -->
 			<intent-filter>
 				<action android:name="android.intent.action.VIEW" />
@@ -573,12 +581,6 @@
 				<data android:scheme="osmand.geo" />
 				<action android:name="android.intent.action.VIEW" />
 				<category android:name="android.intent.category.DEFAULT" />
-			</intent-filter>
-			<intent-filter>
-				<data android:scheme="geo" />
-				<action android:name="android.intent.action.VIEW"/>
-				<category android:name="android.intent.category.DEFAULT"/>
-				<category android:name="android.intent.category.BROWSABLE"/>
 			</intent-filter>
 			<intent-filter>
 				<data android:scheme="http" />
