@@ -86,6 +86,7 @@ import com.mudita.searchhistory.ui.SearchHistoryScreen
 import com.mudita.settings.ui.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.osmand.Location
@@ -139,8 +140,10 @@ import net.osmand.router.GeneralRouter
 import net.osmand.router.errors.RouteCalculationError
 import net.osmand.search.SearchUICore
 import net.osmand.util.Algorithms
+import net.osmand.util.GeoPointParserUtil
 import timber.log.Timber
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
 import javax.inject.Inject
 import kotlin.math.max
@@ -180,6 +183,10 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
     private val singleThreadExecutor = Executors.newSingleThreadExecutor()
 
     private var onMapCloseClicked: () -> Unit = {}
+
+    // A place another app asked to see with a geo: link, waiting to be shown on the map.
+    private val locationToShow = MutableStateFlow<SearchItem?>(null)
+    private var openedFromLocationLink = false
 
     val mapView: OsmandMapTileView?
         get() = app.osmandMap?.mapView
@@ -435,8 +442,20 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
                     ) {
                         val finishOnboarding = {
                             onboardingCompletionPreference.setOnboardingCompleted()
-                            navController.navigate(Screen.Map.ROUTE_WITH_ARGS) {
-                                popUpTo(Screen.OnboardingWelcome.route) { inclusive = true }
+                            val pendingLocation = locationToShow.value
+                            if (pendingLocation != null) {
+                                locationToShow.value = null
+                                val jsonItem = Uri.encode(gson.toJson(pendingLocation))
+                                navController.navigateToMap(
+                                    searchItem = jsonItem,
+                                    navOptions = navOptions {
+                                        popUpTo(Screen.OnboardingWelcome.route) { inclusive = true }
+                                    }
+                                )
+                            } else {
+                                navController.navigate(Screen.Map.ROUTE_WITH_ARGS) {
+                                    popUpTo(Screen.OnboardingWelcome.route) { inclusive = true }
+                                }
                             }
                         }
                         onboardingNavGraph(
@@ -1051,6 +1070,15 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
                     )
                 }
 
+                LaunchedEffect(Unit) {
+                    locationToShow.collect { requestedLocation ->
+                        if (requestedLocation != null && onboardingCompletionPreference.isOnboardingCompleted()) {
+                            locationToShow.value = null
+                            val jsonItem = Uri.encode(gson.toJson(requestedLocation))
+                            navController.navigateToMap(searchItem = jsonItem)
+                        }
+                    }
+                }
             }
         }
 
@@ -1073,7 +1101,7 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
             // show first time when application ran
             val location =
                 app.locationProvider?.getFirstTimeRunDefaultLocation { loc: Location? ->
-                    if (app.locationProvider?.lastKnownLocation == null) {
+                    if (app.locationProvider?.lastKnownLocation == null && !openedFromLocationLink) {
                         setMapInitialLatLon(mapView, loc)
                     }
                 }
@@ -1087,7 +1115,8 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
         app.locationProvider?.addLocationListener(
             object : OsmAndLocationListener {
                 override fun updateLocation(location: Location?) {
-                    setMapInitialLatLon(mapView, location)
+                    // Keep the map on the place a geo: link asked for instead of jumping to the first fix.
+                    if (!openedFromLocationLink) setMapInitialLatLon(mapView, location)
                     location
                         ?.let { LatLon(it.latitude, it.longitude) }
                         ?.also(mapViewModel::onInitialLocation)
@@ -1104,6 +1133,44 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
         registerReceiver(sdCardBroadcastReceiver, SDCardBroadcastReceiver.getIntentFilter())
         app.aidlApi.onCreateMapActivity(this)
         isActivityDestroyed = false
+        if (savedInstanceState == null) showLocationFromIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        showLocationFromIntent(intent)
+    }
+
+    /**
+     * Shows the point of a geo: link on the map, the same way a search result is shown:
+     *
+     * geo:48.8584,2.2945
+     * geo:48.8584,2.2945?z=16
+     * geo:0,0?q=48.8584,2.2945(Label)
+     *
+     * Links that carry an address instead of coordinates are ignored.
+     */
+    private fun showLocationFromIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW || uri.scheme != GEO_SCHEME) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        // Do not interrupt turn-by-turn navigation.
+        if (routingHelper?.isFollowingMode == true) return
+        val point = try {
+            GeoPointParserUtil.parse(uri.toString())
+        } catch (e: Exception) {
+            Timber.e(e)
+            null
+        }
+        if (point == null || !point.isGeoPoint) return
+        openedFromLocationLink = true
+        locationToShow.value = SearchItem(
+            id = UUID.randomUUID(),
+            localName = point.label?.takeUnless { it.isBlank() },
+            latLon = LatLon(point.latitude, point.longitude),
+            itemType = SearchItemType.ADDRESS
+        )
     }
 
     private fun onSettingsItemChecked(item: SettingItemAction.Checkable.CheckableItem) {
@@ -1580,6 +1647,7 @@ class MapActivity : OsmandActionBarActivity(), DownloadEvents, IRouteInformation
         const val INTENT_PARAMS = "intent_prarams"
         const val PEDESTRIAN_ZOOM_LEVEL = 18
         const val DEFAULT_ZOOM_LEVEL = 15
+        private const val GEO_SCHEME = "geo"
         private var prevActivityIntent: Intent? = null
 
         @JvmOverloads
